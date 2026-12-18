@@ -227,4 +227,53 @@ describe('Interactive Interpreter', () => {
     expect(disassembleWord(0x93ad)).toBe('ADD 3AD I');
     expect(hex(0x003c, 4)).toBe('003C');
   });
+
+  it('accepts ORG HEX <addr> alongside ORG <addr>', () => {
+    const src = `
+      ORG HEX 100
+      LDA AX
+      STA 9FF
+      LDA BX
+      BSA MUL
+      STA P
+      LDA AY
+      STA 9FF
+      LDA BY
+      BSA MUL
+      ADD P
+      STA P
+      HLT
+      ORG HEX 9FF
+MLP,  HEX 0000
+MUL,  HEX 0000
+      CMA
+      INC
+      STA CTR
+      CLA
+LOP,  ADD MLP
+      ISZ CTR
+      BUN LOP
+      BUN MUL I
+CTR,  HEX 0000
+      ORG HEX F00
+P,    HEX 0000
+AX,   DEC 6
+AY,   DEC 3
+BX,   DEC 4
+BY,   DEC 5
+      END
+    `;
+    const res = assemble(src);
+    expect(res.ok).toBe(true);
+    expect(res.entryPoint).toBe(0x100);
+    expect(res.symbols.get('MLP')).toBe(0x9ff);
+    expect(res.symbols.get('MUL')).toBe(0xa00);
+    expect(res.symbols.get('P')).toBe(0xf00);
+
+    const cpu = new ManoCpu();
+    cpu.loadProgram(res);
+    const run = cpu.run();
+    expect(run.halted).toBe(true);
+    expect(cpu.getMemory(0xf00)).toBe(39); // 6*4 + 3*5 = 39
+  });
 });

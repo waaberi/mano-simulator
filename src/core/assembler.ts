@@ -81,6 +81,23 @@ function parseDecWord(tok: string): number | null {
   return val & WORD_MASK;
 }
 
+function parseOrgDirective(tokens: string[]): { addr: number } | { error: string } {
+  // Support both textbook `ORG 100` and CEG2136 exam-key `ORG HEX 100`.
+  let addrToken: string | undefined;
+  if (tokens.length === 2) {
+    addrToken = tokens[1];
+  } else if (tokens.length === 3 && tokens[1].toUpperCase() === 'HEX') {
+    addrToken = tokens[2];
+  } else {
+    return { error: 'ORG requires a 1-3 digit hex address (e.g. ORG 100 or ORG HEX 100)' };
+  }
+  const addr = parseHexAddr(addrToken);
+  if (addr === null) {
+    return { error: `Invalid ORG address "${addrToken}"` };
+  }
+  return { addr };
+}
+
 function isBinaryWordStr(s: string): boolean {
   const compact = s.replace(/[\s_]+/g, '');
   return /^[01]{16}$/.test(compact);
@@ -174,16 +191,12 @@ function assembleBin(lines: StrippedLine[], defaultOrigin: number): AssemblyResu
 
     if (firstUpper === 'END') break;
     if (firstUpper === 'ORG') {
-      if (tokens.length !== 2) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: 'ORG requires a 1-3 digit hex address', source: line.raw });
+      const org = parseOrgDirective(tokens);
+      if ('error' in org) {
+        diagnostics.push({ line: line.lineNo, severity: 'error', message: org.error, source: line.raw });
         continue;
       }
-      const addr = parseHexAddr(tokens[1]);
-      if (addr === null) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: `Invalid ORG address "${tokens[1]}"`, source: line.raw });
-        continue;
-      }
-      lc = addr;
+      lc = org.addr;
       if (entryPoint === null) entryPoint = lc;
       continue;
     }
@@ -248,16 +261,12 @@ function assembleHex(lines: StrippedLine[], defaultOrigin: number): AssemblyResu
 
     if (firstUpper === 'END') break;
     if (firstUpper === 'ORG') {
-      if (tokens.length !== 2) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: 'ORG requires a 1-3 digit hex address', source: line.raw });
+      const org = parseOrgDirective(tokens);
+      if ('error' in org) {
+        diagnostics.push({ line: line.lineNo, severity: 'error', message: org.error, source: line.raw });
         continue;
       }
-      const addr = parseHexAddr(tokens[1]);
-      if (addr === null) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: `Invalid ORG address "${tokens[1]}"`, source: line.raw });
-        continue;
-      }
-      lc = addr;
+      lc = org.addr;
       if (entryPoint === null) entryPoint = lc;
       continue;
     }
@@ -323,16 +332,12 @@ function assembleSymbolic(lines: StrippedLine[], defaultOrigin: number): Assembl
 
     if (firstUpper === 'END') break;
     if (firstUpper === 'ORG') {
-      if (tokens.length !== 2) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: 'ORG requires a 1-3 digit hex address', source: line.raw });
+      const org = parseOrgDirective(tokens);
+      if ('error' in org) {
+        diagnostics.push({ line: line.lineNo, severity: 'error', message: org.error, source: line.raw });
         continue;
       }
-      const addr = parseHexAddr(tokens[1]);
-      if (addr === null) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: `Invalid ORG address "${tokens[1]}"`, source: line.raw });
-        continue;
-      }
-      lc = addr;
+      lc = org.addr;
       if (entryPoint === null) entryPoint = lc;
       continue;
     }
@@ -517,16 +522,12 @@ function assembleAsm(lines: StrippedLine[], defaultOrigin: number, strictLabels:
     const op = tokens[0].toUpperCase();
 
     if (op === 'ORG') {
-      if (tokens.length !== 2) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: 'ORG requires a 1-3 digit hex address', source: line.raw });
+      const org = parseOrgDirective(tokens);
+      if ('error' in org) {
+        diagnostics.push({ line: line.lineNo, severity: 'error', message: org.error, source: line.raw });
         continue;
       }
-      const addr = parseHexAddr(tokens[1]);
-      if (addr === null) {
-        diagnostics.push({ line: line.lineNo, severity: 'error', message: `Invalid ORG address "${tokens[1]}"`, source: line.raw });
-        continue;
-      }
-      lc = addr;
+      lc = org.addr;
       if (entryPoint === null) entryPoint = lc;
       continue;
     }
