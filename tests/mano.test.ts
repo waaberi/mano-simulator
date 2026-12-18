@@ -225,6 +225,7 @@ describe('Interactive Interpreter', () => {
     const dis = runInterpreterCommand(cpu, 'disasm 93AD');
     expect(dis.lines.join('\n')).toContain('ADD 3AD I');
     expect(disassembleWord(0x93ad)).toBe('ADD 3AD I');
+    expect(disassembleWord(0xffe9)).toBe('HEX FFE9');
     expect(hex(0x003c, 4)).toBe('003C');
   });
 

@@ -585,6 +585,10 @@ table.data-table td.cell-changed {
   font-weight: 600;
 }
 
+table.data-table td.cell-muted {
+  color: var(--muted);
+}
+
 .mem-filter {
   width: 92px;
   padding: 2px 6px;

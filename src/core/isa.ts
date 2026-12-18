@@ -109,21 +109,5 @@ export function disassembleWord(word: number, symbolsByAddr?: Map<number, string
   const exact = NON_MRI_BY_CODE.get(w);
   if (exact) return exact.mnemonic;
 
-  // Check if multiple register/IO bits are set (legal in Mano hardware, rare in exams)
-  if (iBit === 0 && (w & 0x0fff) !== 0) {
-    const parts: string[] = [];
-    for (const def of NON_MRI_TABLE) {
-      if (def.kind === 'reg' && ((w >>> def.bit) & 1)) parts.push(def.mnemonic);
-    }
-    if (parts.length > 0) return parts.join('+');
-  }
-  if (iBit === 1 && (w & 0x0fc0) !== 0) {
-    const parts: string[] = [];
-    for (const def of NON_MRI_TABLE) {
-      if (def.kind === 'io' && ((w >>> def.bit) & 1)) parts.push(def.mnemonic);
-    }
-    if (parts.length > 0) return parts.join('+');
-  }
-
   return `HEX ${hex(w, 4)}`;
 }

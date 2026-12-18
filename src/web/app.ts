@@ -496,7 +496,7 @@ export function mountApp(root: HTMLElement): void {
     const regs: { name: keyof typeof r; width: number; sub?: string }[] = [
       { name: 'PC', width: 3, sub: '12b' },
       { name: 'AR', width: 3, sub: '12b' },
-      { name: 'IR', width: 4, sub: disassembleWord(r.IR) },
+      { name: 'IR', width: 4, sub: snap.tick === 0 && r.IR === 0 ? '16b' : disassembleWord(r.IR) },
       { name: 'DR', width: 4, sub: String(toSigned16(r.DR)) },
       { name: 'AC', width: 4, sub: String(toSigned16(r.AC)) },
       { name: 'TR', width: 4, sub: '16b' },
@@ -631,6 +631,10 @@ export function mountApp(root: HTMLElement): void {
     for (const [name, a] of cpu.getSymbols().entries()) {
       if (!symByAddr.has(a)) symByAddr.set(a, name);
     }
+    const kindByAddr = new Map<number, 'instruction' | 'data'>();
+    for (const w of lastAssembly.words) {
+      kindByAddr.set(w.address, w.kind);
+    }
 
     memBodyEl.innerHTML = addrs
       .map((addr) => {
@@ -640,13 +644,15 @@ export function mountApp(root: HTMLElement): void {
         const isAr = addr === r.AR;
         const rowClass = isPc ? 'row-pc' : isAr ? 'row-ar' : '';
         const marker = isPc ? '> ' : '  ';
+        const isInstruction = kindByAddr.get(addr) === 'instruction';
+        const symbolic = isInstruction ? disassembleWord(word, symByAddr) : '—';
         return `
           <tr class="${rowClass}">
             <td>${marker}${hex(addr, 3)}</td>
             <td>${escapeHtml(sym)}</td>
             <td>${hex(word, 4)}</td>
             <td>${bin16(word)}</td>
-            <td>${escapeHtml(disassembleWord(word, symByAddr))}</td>
+            <td class="${isInstruction ? '' : 'cell-muted'}">${escapeHtml(symbolic)}</td>
             <td>${toSigned16(word)}</td>
           </tr>
         `;
