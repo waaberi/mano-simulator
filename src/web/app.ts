@@ -241,7 +241,15 @@ export function mountApp(root: HTMLElement): void {
   let activeRightTab: RightTab = 'memory';
   let outputView: OutputView = 'table';
   let memFilter = '';
-  let darkTheme = false;
+  const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  let storedTheme: string | null = null;
+  try {
+    storedTheme = localStorage.getItem('mano-theme');
+  } catch {
+    storedTheme = null;
+  }
+  let darkTheme = storedTheme ? storedTheme === 'dark' : systemDarkQuery.matches;
+  document.documentElement.setAttribute('data-theme', darkTheme ? 'dark' : 'light');
 
   cpu.loadProgram(lastAssembly);
 
@@ -275,7 +283,7 @@ export function mountApp(root: HTMLElement): void {
           <span class="sep"></span>
           <div class="toolbar-group">
             <button id="btn-toggle-annex" class="btn ${showAnnex ? 'btn-active' : ''}" title="Toggle CEG2136 Exam Annex manual">Annex</button>
-            <button id="btn-theme" class="btn" title="Toggle theme">Dark</button>
+            <button id="btn-theme" class="btn" title="Toggle theme">${darkTheme ? 'Light' : 'Dark'}</button>
           </div>
         </div>
       </header>
@@ -768,10 +776,31 @@ export function mountApp(root: HTMLElement): void {
     });
   });
 
-  btnTheme.addEventListener('click', () => {
-    darkTheme = !darkTheme;
+  function applyTheme(dark: boolean): void {
+    darkTheme = dark;
     document.documentElement.setAttribute('data-theme', darkTheme ? 'dark' : 'light');
     btnTheme.textContent = darkTheme ? 'Light' : 'Dark';
+  }
+
+  btnTheme.addEventListener('click', () => {
+    applyTheme(!darkTheme);
+    try {
+      localStorage.setItem('mano-theme', darkTheme ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  });
+
+  systemDarkQuery.addEventListener('change', (e) => {
+    let hasOverride = false;
+    try {
+      hasOverride = localStorage.getItem('mano-theme') !== null;
+    } catch {
+      hasOverride = false;
+    }
+    if (!hasOverride) {
+      applyTheme(e.matches);
+    }
   });
 
   const outButtons = root.querySelectorAll<HTMLButtonElement>('[data-out]');
