@@ -10,7 +10,6 @@ import {
   disassembleWord,
   formatListing,
   hex,
-  runInterpreterCommand,
   toSigned16,
 } from '../core/index.js';
 import type {
@@ -23,6 +22,8 @@ import type {
 
 type OutputView = 'table' | ResolvedMode | 'mif';
 type AnnexTab = 'isa' | 'rtl' | 'bus';
+type LeftTab = 'source' | 'output';
+type RightTab = 'memory' | 'trace';
 
 function renderAnnexContent(tab: AnnexTab): string {
   if (tab === 'isa') {
@@ -189,6 +190,21 @@ function escapeHtml(s: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function parseIoByte(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length === 3 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.charCodeAt(1) & 0xff;
+  }
+  if (/^[0-9A-Fa-f]{1,2}$/.test(trimmed)) {
+    return parseInt(trimmed, 16) & 0xff;
+  }
+  if (trimmed.length === 1) {
+    return trimmed.charCodeAt(0) & 0xff;
+  }
+  return null;
+}
+
 function summarizeSignals(sig: ControlSignals): string {
   const active: string[] = [];
   if (sig.bus !== 0) active.push(`BUS=${sig.bus}(${BUS_SOURCE_NAMES[sig.bus]})`);
@@ -217,20 +233,15 @@ export function mountApp(root: HTMLElement): void {
   const cpu = new ManoCpu();
   let currentMode: InputMode = 'auto';
   let lastAssembly: AssemblyResult = assemble(COURSE_EXAMPLES[0].code, { mode: 'auto' });
-  let showFlagsTrace = true;
-  let showAnnex = true;
+  let showAnnex = window.innerWidth >= 1280;
+  let showIo = false;
   let flagsEditable = false;
   let annexTab: AnnexTab = 'isa';
-  let activeLeftTab: 'output' | 'console' = 'output';
+  let activeLeftTab: LeftTab = 'source';
+  let activeRightTab: RightTab = 'memory';
   let outputView: OutputView = 'table';
   let memFilter = '';
   let darkTheme = false;
-
-  const replHistory: string[] = [];
-  let replHistoryIdx = -1;
-  const replLog: { text: string; kind: 'cmd' | 'out' | 'err' }[] = [
-    { text: 'Console ready. Commands: tick, step, run, reset, regs, flags, mem <addr>, set <reg> <val>, disasm <hex>, help', kind: 'out' },
-  ];
 
   cpu.loadProgram(lastAssembly);
 
@@ -241,69 +252,62 @@ export function mountApp(root: HTMLElement): void {
           MANO <span class="brand-sub">CEG2136</span>
         </div>
         <div class="toolbar">
-          <select id="example-select" class="select" title="Load CEG2136 example">
-            ${COURSE_EXAMPLES.map((ex) => `<option value="${ex.id}">${ex.title}</option>`).join('')}
-          </select>
-          <select id="mode-select" class="select" title="Input syntax level">
-            <option value="auto" selected>Input: Auto</option>
-            <option value="asm">Input: Assembly</option>
-            <option value="symbolic">Input: Symbolic + Hex Addr</option>
-            <option value="hex">Input: Hex Machine Code</option>
-            <option value="bin">Input: Binary</option>
-          </select>
+          <div class="toolbar-group">
+            <select id="example-select" class="select" title="Load CEG2136 example">
+              ${COURSE_EXAMPLES.map((ex) => `<option value="${ex.id}">${ex.title}</option>`).join('')}
+            </select>
+            <select id="mode-select" class="select" title="Input syntax level">
+              <option value="auto" selected>Input: Auto</option>
+              <option value="asm">Input: Assembly</option>
+              <option value="symbolic">Input: Symbolic</option>
+              <option value="hex">Input: Hex</option>
+              <option value="bin">Input: Binary</option>
+            </select>
+          </div>
           <span class="sep"></span>
-          <button id="btn-assemble" class="btn btn-primary">Assemble</button>
-          <button id="btn-tick" class="btn" title="Execute 1 clock cycle (T0-T6)">Tick</button>
-          <button id="btn-step" class="btn" title="Execute 1 instruction">Step</button>
-          <button id="btn-run" class="btn" title="Run until HLT">Run</button>
-          <button id="btn-reset" class="btn">Reset</button>
+          <div class="toolbar-group">
+            <button id="btn-assemble" class="btn btn-primary" title="Assemble (Ctrl/Cmd+Enter)">Assemble</button>
+            <button id="btn-tick" class="btn" title="Execute 1 clock cycle (T0-T6)">Tick</button>
+            <button id="btn-step" class="btn" title="Execute 1 instruction">Step</button>
+            <button id="btn-run" class="btn" title="Run until HLT">Run</button>
+            <button id="btn-reset" class="btn">Reset</button>
+          </div>
           <span class="sep"></span>
-          <button id="btn-toggle-flags" class="btn btn-active" title="Toggle tick-by-tick flags table">Flags Trace</button>
-          <button id="btn-toggle-annex" class="btn btn-active" title="Toggle CEG2136 Exam Annex manual">Annex</button>
-          <button id="btn-theme" class="btn" title="Toggle theme">Dark</button>
+          <div class="toolbar-group">
+            <button id="btn-toggle-annex" class="btn ${showAnnex ? 'btn-active' : ''}" title="Toggle CEG2136 Exam Annex manual">Annex</button>
+            <button id="btn-theme" class="btn" title="Toggle theme">Dark</button>
+          </div>
         </div>
       </header>
 
       <main class="workspace">
         <section class="col-left">
-          <div class="pane editor-pane">
-            <div class="pane-header">
-              <span>Source</span>
-              <span id="detected-mode" class="pill-badge">asm</span>
-            </div>
-            <textarea id="code-editor" class="code-editor" spellcheck="false"></textarea>
-            <div id="diag-bar" class="diag-bar"></div>
-          </div>
-
-          <div class="pane bottom-left-pane">
+          <div class="pane full-pane">
             <div class="pane-header">
               <div class="tabs">
-                <button id="tab-output" class="tab-btn active">Compiled Output</button>
-                <button id="tab-console" class="tab-btn">Console</button>
+                <button id="tab-source" class="tab-btn active">Source</button>
+                <button id="tab-output" class="tab-btn">Compiled Output</button>
               </div>
-              <div class="pane-header-actions" id="output-controls">
-                <button class="btn btn-active" data-out="table" style="padding:2px 6px;font-size:11px">Table</button>
-                <button class="btn" data-out="asm" style="padding:2px 6px;font-size:11px">ASM</button>
-                <button class="btn" data-out="symbolic" style="padding:2px 6px;font-size:11px">Symbolic</button>
-                <button class="btn" data-out="hex" style="padding:2px 6px;font-size:11px">Hex</button>
-                <button class="btn" data-out="bin" style="padding:2px 6px;font-size:11px">Bin</button>
-                <button class="btn" data-out="mif" style="padding:2px 6px;font-size:11px">.mif</button>
-                <button id="btn-copy-out" class="btn" style="padding:2px 6px;font-size:11px">Copy</button>
+              <div class="pane-header-actions" id="source-controls">
+                <span id="detected-mode" class="pill-badge">asm</span>
               </div>
-              <div class="pane-header-actions" id="console-controls" style="display:none">
-                <button id="btn-clear-repl" class="btn" style="padding:2px 6px;font-size:11px">Clear</button>
+              <div class="pane-header-actions" id="output-controls" style="display:none">
+                <button class="btn btn-xs btn-active" data-out="table">Table</button>
+                <button class="btn btn-xs" data-out="asm">ASM</button>
+                <button class="btn btn-xs" data-out="symbolic">Symbolic</button>
+                <button class="btn btn-xs" data-out="hex">Hex</button>
+                <button class="btn btn-xs" data-out="bin">Bin</button>
+                <button class="btn btn-xs" data-out="mif">.mif</button>
+                <button id="btn-copy-out" class="btn btn-xs">Copy</button>
               </div>
             </div>
-            <div id="panel-output" class="tab-body">
+            <div id="panel-source" class="tab-body">
+              <textarea id="code-editor" class="code-editor" spellcheck="false"></textarea>
+            </div>
+            <div id="panel-output" class="tab-body" style="display:none">
               <pre id="listing-pre" class="listing-pre"></pre>
             </div>
-            <div id="panel-console" class="tab-body" style="display:none">
-              <div id="repl-log" class="repl-log"></div>
-              <div class="repl-input-row">
-                <span class="repl-prompt">mano&gt;</span>
-                <input id="repl-input" class="repl-input" type="text" placeholder="tick, step, run, mem 000 8, set AC 1234, disasm 93AD, help" autocomplete="off" />
-              </div>
-            </div>
+            <div id="diag-bar" class="diag-bar"></div>
           </div>
         </section>
 
@@ -312,21 +316,48 @@ export function mountApp(root: HTMLElement): void {
             <div id="reg-grid" class="reg-grid"></div>
             <div id="flags-row" class="flags-row"></div>
             <div id="rtl-strip" class="rtl-strip"></div>
-            <div class="io-strip">
-              <span style="color:var(--muted);font-size:11px;font-weight:600;letter-spacing:0.04em">I/O</span>
+            <div id="io-strip" class="io-strip hidden">
+              <span class="io-label">I/O</span>
               <input id="io-byte" class="io-input" type="text" placeholder="hex/'A'" value="41" title="Hex byte (e.g. 41) or char ('A')" />
-              <button id="btn-send-in" class="btn" style="padding:2px 8px">Send to INPR</button>
-              <button id="btn-set-fgo" class="btn" style="padding:2px 8px">Set FGO=1</button>
+              <button id="btn-send-in" class="btn btn-xs">Send to INPR</button>
+              <button id="btn-set-fgo" class="btn btn-xs">Set FGO=1</button>
               <span id="io-log" class="io-log"></span>
             </div>
           </div>
 
-          <div class="right-lower">
-            <div id="flags-trace-pane" class="pane flags-trace-pane">
-              <div class="pane-header">
-                <span>Tick-by-Tick Flags &amp; RTL</span>
-                <span id="tick-count-badge" class="pill-badge">0 ticks</span>
+          <div class="pane right-lower-pane">
+            <div class="pane-header">
+              <div class="tabs">
+                <button id="tab-memory" class="tab-btn active">Memory</button>
+                <button id="tab-trace" class="tab-btn">Flags &amp; RTL <span id="tick-count-badge" class="tab-count">0</span></button>
               </div>
+              <div class="pane-header-actions" id="memory-controls">
+                <input id="mem-filter" class="mem-filter" type="text" placeholder="Jump hex..." title="Enter hex address (e.g. 150)" />
+              </div>
+              <div class="pane-header-actions" id="trace-controls" style="display:none">
+                <span id="trace-summary-badge" class="pill-badge">0 ticks, 0 instr</span>
+              </div>
+            </div>
+
+            <div id="panel-memory" class="tab-body">
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Addr</th>
+                      <th>Label</th>
+                      <th>Hex</th>
+                      <th>Binary</th>
+                      <th>Symbolic</th>
+                      <th>Signed</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mem-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="panel-trace" class="tab-body" style="display:none">
               <div id="flags-trace-scroll" class="table-scroll">
                 <table class="data-table">
                   <thead>
@@ -355,40 +386,20 @@ export function mountApp(root: HTMLElement): void {
                 </table>
               </div>
             </div>
-
-            <div class="pane memory-pane">
-              <div class="pane-header">
-                <span>Memory (4096 x 16)</span>
-                <div class="pane-header-actions">
-                  <input id="mem-filter" class="mem-filter" type="text" placeholder="Jump hex..." title="Enter hex address (e.g. 150)" />
-                </div>
-              </div>
-              <div class="table-scroll">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Addr</th>
-                      <th>Label</th>
-                      <th>Hex</th>
-                      <th>Binary</th>
-                      <th>Symbolic</th>
-                      <th>Signed</th>
-                    </tr>
-                  </thead>
-                  <tbody id="mem-body"></tbody>
-                </table>
-              </div>
-            </div>
           </div>
         </section>
 
-        <aside id="annex-drawer" class="annex-drawer">
+        <div id="annex-backdrop" class="annex-backdrop ${showAnnex ? '' : 'hidden'}"></div>
+        <aside id="annex-drawer" class="annex-drawer ${showAnnex ? '' : 'hidden'}">
           <div class="pane-header">
             <span>Exam Annex</span>
-            <div class="tabs">
-              <button class="tab-btn active" data-annex="isa">ISA</button>
-              <button class="tab-btn" data-annex="rtl">RTL</button>
-              <button class="tab-btn" data-annex="bus">Bus</button>
+            <div class="pane-header-actions">
+              <div class="tabs">
+                <button class="tab-btn active" data-annex="isa">ISA</button>
+                <button class="tab-btn" data-annex="rtl">RTL</button>
+                <button class="tab-btn" data-annex="bus">Bus</button>
+              </div>
+              <button id="btn-close-annex" class="btn btn-xs" title="Close Annex">&times;</button>
             </div>
           </div>
           <div id="annex-body" class="annex-body"></div>
@@ -405,41 +416,43 @@ export function mountApp(root: HTMLElement): void {
   const regGridEl = root.querySelector<HTMLDivElement>('#reg-grid')!;
   const flagsRowEl = root.querySelector<HTMLDivElement>('#flags-row')!;
   const rtlStripEl = root.querySelector<HTMLDivElement>('#rtl-strip')!;
+  const ioStripEl = root.querySelector<HTMLDivElement>('#io-strip')!;
   const ioLogEl = root.querySelector<HTMLSpanElement>('#io-log')!;
   const ioByteEl = root.querySelector<HTMLInputElement>('#io-byte')!;
-  const flagsTracePaneEl = root.querySelector<HTMLDivElement>('#flags-trace-pane')!;
   const flagsTraceBodyEl = root.querySelector<HTMLTableSectionElement>('#flags-trace-body')!;
   const flagsTraceScrollEl = root.querySelector<HTMLDivElement>('#flags-trace-scroll')!;
   const tickCountBadgeEl = root.querySelector<HTMLSpanElement>('#tick-count-badge')!;
+  const traceSummaryBadgeEl = root.querySelector<HTMLSpanElement>('#trace-summary-badge')!;
   const memBodyEl = root.querySelector<HTMLTableSectionElement>('#mem-body')!;
   const memFilterEl = root.querySelector<HTMLInputElement>('#mem-filter')!;
-  const replLogEl = root.querySelector<HTMLDivElement>('#repl-log')!;
-  const replInputEl = root.querySelector<HTMLInputElement>('#repl-input')!;
   const listingPreEl = root.querySelector<HTMLPreElement>('#listing-pre')!;
-  const btnToggleFlags = root.querySelector<HTMLButtonElement>('#btn-toggle-flags')!;
   const btnToggleAnnex = root.querySelector<HTMLButtonElement>('#btn-toggle-annex')!;
+  const btnCloseAnnex = root.querySelector<HTMLButtonElement>('#btn-close-annex')!;
   const annexDrawerEl = root.querySelector<HTMLElement>('#annex-drawer')!;
+  const annexBackdropEl = root.querySelector<HTMLDivElement>('#annex-backdrop')!;
   const annexBodyEl = root.querySelector<HTMLDivElement>('#annex-body')!;
   const btnTheme = root.querySelector<HTMLButtonElement>('#btn-theme')!;
+  const tabSourceEl = root.querySelector<HTMLButtonElement>('#tab-source')!;
   const tabOutputEl = root.querySelector<HTMLButtonElement>('#tab-output')!;
-  const tabConsoleEl = root.querySelector<HTMLButtonElement>('#tab-console')!;
+  const panelSourceEl = root.querySelector<HTMLDivElement>('#panel-source')!;
   const panelOutputEl = root.querySelector<HTMLDivElement>('#panel-output')!;
-  const panelConsoleEl = root.querySelector<HTMLDivElement>('#panel-console')!;
+  const sourceControlsEl = root.querySelector<HTMLDivElement>('#source-controls')!;
   const outputControlsEl = root.querySelector<HTMLDivElement>('#output-controls')!;
-  const consoleControlsEl = root.querySelector<HTMLDivElement>('#console-controls')!;
+  const tabMemoryEl = root.querySelector<HTMLButtonElement>('#tab-memory')!;
+  const tabTraceEl = root.querySelector<HTMLButtonElement>('#tab-trace')!;
+  const panelMemoryEl = root.querySelector<HTMLDivElement>('#panel-memory')!;
+  const panelTraceEl = root.querySelector<HTMLDivElement>('#panel-trace')!;
+  const memoryControlsEl = root.querySelector<HTMLDivElement>('#memory-controls')!;
+  const traceControlsEl = root.querySelector<HTMLDivElement>('#trace-controls')!;
   const btnCopyOut = root.querySelector<HTMLButtonElement>('#btn-copy-out')!;
-  const btnClearRepl = root.querySelector<HTMLButtonElement>('#btn-clear-repl')!;
 
   editorEl.value = COURSE_EXAMPLES[0].code;
 
-  function renderRepl(): void {
-    replLogEl.innerHTML = replLog
-      .map((item) => {
-        const cls = item.kind === 'cmd' ? 'repl-line-cmd' : item.kind === 'err' ? 'repl-line-err' : '';
-        return `<div class="${cls}">${escapeHtml(item.text)}</div>`;
-      })
-      .join('');
-    replLogEl.scrollTop = replLogEl.scrollHeight;
+  function setAnnexVisible(visible: boolean): void {
+    showAnnex = visible;
+    annexDrawerEl.classList.toggle('hidden', !showAnnex);
+    annexBackdropEl.classList.toggle('hidden', !showAnnex);
+    btnToggleAnnex.classList.toggle('btn-active', showAnnex);
   }
 
   function getOutputText(): string {
@@ -522,19 +535,23 @@ export function mountApp(root: HTMLElement): void {
       <span class="flag-pill readonly"><span class="flag-k">SC</span><span>T${f.SC}</span></span>
       <span class="flag-pill readonly"><span class="flag-k">DEC</span><span>D${f.D}</span></span>
       <span class="flag-pill readonly"><span class="flag-k">BUS</span><span>${busNum} (${BUS_SOURCE_NAMES[busNum]})</span></span>
-      <button id="btn-edit-flags" class="btn ${flagsEditable ? 'btn-active' : ''}" style="padding:2px 7px;font-size:11px;margin-left:auto" title="Allow clicking flags to toggle them manually">${flagsEditable ? 'Lock Flags' : 'Edit Flags'}</button>
+      <div class="flags-actions">
+        <button id="btn-toggle-io" class="btn btn-xs ${showIo ? 'btn-active' : ''}" title="Toggle INPR / OUTR controls">I/O</button>
+        <button id="btn-edit-flags" class="btn btn-xs ${flagsEditable ? 'btn-active' : ''}" title="Allow clicking flags to toggle them manually">${flagsEditable ? 'Lock Flags' : 'Edit Flags'}</button>
+      </div>
     `;
 
     flagsRowEl.innerHTML = flagPills + extraPills;
+    ioStripEl.classList.toggle('hidden', !showIo && snap.outputLog.length === 0);
 
     if (lastTick) {
       rtlStripEl.innerHTML = `
-        <div><span class="rtl-cond">${escapeHtml(lastTick.condition)}</span><span>${escapeHtml(lastTick.rtl)}</span></div>
+        <div class="rtl-main"><span class="rtl-cond">${escapeHtml(lastTick.condition)}</span><span>${escapeHtml(lastTick.rtl)}</span></div>
         <div class="signals-list">${escapeHtml(summarizeSignals(lastTick.signals))}</div>
       `;
     } else {
       rtlStripEl.innerHTML = `
-        <div><span class="rtl-cond">READY</span><span>PC=${hex(r.PC, 3)}, SC=T0</span></div>
+        <div class="rtl-main"><span class="rtl-cond">READY</span><span>PC=${hex(r.PC, 3)}, SC=T0</span></div>
         <div class="signals-list">IDLE</div>
       `;
     }
@@ -547,7 +564,8 @@ export function mountApp(root: HTMLElement): void {
       ioLogEl.textContent = '';
     }
 
-    tickCountBadgeEl.textContent = `${snap.tick} ticks, ${snap.instructionCount} instr`;
+    tickCountBadgeEl.textContent = String(snap.tick);
+    traceSummaryBadgeEl.textContent = `${snap.tick} ticks, ${snap.instructionCount} instr`;
     const recentTraces = cpu.trace.slice(-250);
     flagsTraceBodyEl.innerHTML = recentTraces
       .map((t, idx) => {
@@ -650,6 +668,35 @@ export function mountApp(root: HTMLElement): void {
     renderCpu();
   }
 
+  // Tab switchers
+  function switchLeftTab(tab: LeftTab): void {
+    activeLeftTab = tab;
+    tabSourceEl.classList.toggle('active', tab === 'source');
+    tabOutputEl.classList.toggle('active', tab === 'output');
+    panelSourceEl.style.display = tab === 'source' ? 'flex' : 'none';
+    panelOutputEl.style.display = tab === 'output' ? 'flex' : 'none';
+    sourceControlsEl.style.display = tab === 'source' ? 'flex' : 'none';
+    outputControlsEl.style.display = tab === 'output' ? 'flex' : 'none';
+  }
+
+  function switchRightTab(tab: RightTab): void {
+    activeRightTab = tab;
+    tabMemoryEl.classList.toggle('active', tab === 'memory');
+    tabTraceEl.classList.toggle('active', tab === 'trace');
+    panelMemoryEl.style.display = tab === 'memory' ? 'flex' : 'none';
+    panelTraceEl.style.display = tab === 'trace' ? 'flex' : 'none';
+    memoryControlsEl.style.display = tab === 'memory' ? 'flex' : 'none';
+    traceControlsEl.style.display = tab === 'trace' ? 'flex' : 'none';
+    if (tab === 'trace') {
+      flagsTraceScrollEl.scrollTop = flagsTraceScrollEl.scrollHeight;
+    }
+  }
+
+  tabSourceEl.addEventListener('click', () => switchLeftTab('source'));
+  tabOutputEl.addEventListener('click', () => switchLeftTab('output'));
+  tabMemoryEl.addEventListener('click', () => switchRightTab('memory'));
+  tabTraceEl.addEventListener('click', () => switchRightTab('trace'));
+
   // Event listeners
   exampleSelectEl.addEventListener('change', () => {
     const ex = COURSE_EXAMPLES.find((e) => e.id === exampleSelectEl.value);
@@ -680,8 +727,8 @@ export function mountApp(root: HTMLElement): void {
   root.querySelector('#btn-run')!.addEventListener('click', () => {
     const res = cpu.run(10000);
     if (!res.halted) {
-      replLog.push({ text: 'Run stopped at 10,000 tick safety limit (possible infinite loop).', kind: 'err' });
-      renderRepl();
+      diagBarEl.className = 'diag-bar has-error';
+      diagBarEl.textContent = 'Run stopped at 10,000 tick safety limit (possible infinite loop).';
     }
     renderCpu();
   });
@@ -691,20 +738,25 @@ export function mountApp(root: HTMLElement): void {
     renderCpu();
   });
 
-  btnToggleFlags.addEventListener('click', () => {
-    showFlagsTrace = !showFlagsTrace;
-    flagsTracePaneEl.classList.toggle('hidden', !showFlagsTrace);
-    btnToggleFlags.classList.toggle('btn-active', showFlagsTrace);
-  });
-
   function renderAnnex(): void {
     annexBodyEl.innerHTML = renderAnnexContent(annexTab);
   }
 
-  btnToggleAnnex.addEventListener('click', () => {
-    showAnnex = !showAnnex;
-    annexDrawerEl.classList.toggle('hidden', !showAnnex);
-    btnToggleAnnex.classList.toggle('btn-active', showAnnex);
+  btnToggleAnnex.addEventListener('click', () => setAnnexVisible(!showAnnex));
+  btnCloseAnnex.addEventListener('click', () => setAnnexVisible(false));
+  annexBackdropEl.addEventListener('click', () => setAnnexVisible(false));
+
+  const compactAnnexQuery = window.matchMedia('(max-width: 1200px)');
+  compactAnnexQuery.addEventListener('change', (e) => {
+    if (e.matches && showAnnex) {
+      setAnnexVisible(false);
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && showAnnex && compactAnnexQuery.matches) {
+      setAnnexVisible(false);
+    }
   });
 
   const annexTabBtns = root.querySelectorAll<HTMLButtonElement>('[data-annex]');
@@ -722,7 +774,6 @@ export function mountApp(root: HTMLElement): void {
     btnTheme.textContent = darkTheme ? 'Light' : 'Dark';
   });
 
-  // Output format view switcher (visualizes compiled output without modifying editor)
   const outButtons = root.querySelectorAll<HTMLButtonElement>('[data-out]');
   outButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -740,8 +791,13 @@ export function mountApp(root: HTMLElement): void {
     }, 1000);
   });
 
-  // Flags row: explicit unlock toggle + click-to-flip only when unlocked
   flagsRowEl.addEventListener('click', (e) => {
+    const ioBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('#btn-toggle-io');
+    if (ioBtn) {
+      showIo = !showIo;
+      renderCpu();
+      return;
+    }
     const toggleBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('#btn-edit-flags');
     if (toggleBtn) {
       flagsEditable = !flagsEditable;
@@ -757,71 +813,20 @@ export function mountApp(root: HTMLElement): void {
     renderCpu();
   });
 
-  // I/O buttons
   root.querySelector('#btn-send-in')!.addEventListener('click', () => {
-    const raw = ioByteEl.value.trim();
-    const out = runInterpreterCommand(cpu, `in ${raw}`);
-    replLog.push({ text: `mano> in ${raw}`, kind: 'cmd' });
-    for (const line of out.lines) replLog.push({ text: line, kind: out.error ? 'err' : 'out' });
-    renderRepl();
+    const byte = parseIoByte(ioByteEl.value);
+    if (byte === null) {
+      diagBarEl.className = 'diag-bar has-error';
+      diagBarEl.textContent = `Invalid I/O byte "${ioByteEl.value}" (use hex like 41 or char like 'A').`;
+      return;
+    }
+    cpu.sendInput(byte);
     renderCpu();
   });
 
   root.querySelector('#btn-set-fgo')!.addEventListener('click', () => {
     cpu.setOutputReady(true);
     renderCpu();
-  });
-
-  // Left tabs
-  function switchLeftTab(tab: 'output' | 'console'): void {
-    activeLeftTab = tab;
-    tabOutputEl.classList.toggle('active', tab === 'output');
-    tabConsoleEl.classList.toggle('active', tab === 'console');
-    panelOutputEl.style.display = tab === 'output' ? 'flex' : 'none';
-    panelConsoleEl.style.display = tab === 'console' ? 'flex' : 'none';
-    outputControlsEl.style.display = tab === 'output' ? 'flex' : 'none';
-    consoleControlsEl.style.display = tab === 'console' ? 'flex' : 'none';
-  }
-
-  tabOutputEl.addEventListener('click', () => switchLeftTab('output'));
-  tabConsoleEl.addEventListener('click', () => switchLeftTab('console'));
-
-  btnClearRepl.addEventListener('click', () => {
-    replLog.length = 0;
-    renderRepl();
-  });
-
-  // Console input
-  replInputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      const cmd = replInputEl.value.trim();
-      if (!cmd) return;
-      replHistory.push(cmd);
-      replHistoryIdx = replHistory.length;
-      replInputEl.value = '';
-      replLog.push({ text: `mano> ${cmd}`, kind: 'cmd' });
-      const res = runInterpreterCommand(cpu, cmd);
-      for (const line of res.lines) {
-        replLog.push({ text: line, kind: res.error ? 'err' : 'out' });
-      }
-      renderRepl();
-      if (res.mutatedCpu) renderCpu();
-    } else if (e.key === 'ArrowUp') {
-      if (replHistory.length > 0 && replHistoryIdx > 0) {
-        replHistoryIdx--;
-        replInputEl.value = replHistory[replHistoryIdx];
-        e.preventDefault();
-      }
-    } else if (e.key === 'ArrowDown') {
-      if (replHistoryIdx < replHistory.length - 1) {
-        replHistoryIdx++;
-        replInputEl.value = replHistory[replHistoryIdx];
-      } else {
-        replHistoryIdx = replHistory.length;
-        replInputEl.value = '';
-      }
-      e.preventDefault();
-    }
   });
 
   memFilterEl.addEventListener('input', () => {
@@ -837,7 +842,7 @@ export function mountApp(root: HTMLElement): void {
   });
 
   renderAnnex();
-  renderRepl();
   doAssemble();
   void activeLeftTab;
+  void activeRightTab;
 }
